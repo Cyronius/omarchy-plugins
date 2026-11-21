@@ -39,6 +39,20 @@ def move(address, workspace):
     )
 
 
+def exit_fullscreen(windows):
+    """Drop fullscreen or maximized state so the windows can be tiled."""
+    modes = {1: "maximized", 2: "fullscreen"}
+    for window in windows:
+        mode = modes.get(window.get("fullscreen", 0))
+        if mode:
+            dispatch(
+                f"hl.dsp.window.fullscreen({{ window = {selector(window['address'])}, "
+                f"mode = \"{mode}\", action = \"unset\" }})"
+            )
+    if json.loads(hypr("-j", "activeworkspace"))["hasfullscreen"]:
+        raise RuntimeError("Could not exit fullscreen before arranging the grid")
+
+
 def tile(workspace, windows):
     target = workspace["name"]
     if not target.isdecimal():
@@ -109,9 +123,8 @@ def tile(workspace, windows):
             focus(focused)
 
 
-def main():
-    workspace = json.loads(hypr("-j", "activeworkspace"))
-    windows = sorted(
+def workspace_windows(workspace):
+    return sorted(
         (window for window in json.loads(hypr("-j", "clients"))
          if window["workspace"]["id"] == workspace["id"]
          and window["mapped"] and not window["hidden"] and not window["pinned"]
@@ -119,11 +132,18 @@ def main():
          and re.fullmatch("0x[0-9a-f]+", window["address"])),
         key=lambda window: (window["at"][1], window["at"][0]),
     )
+
+
+def main():
+    workspace = json.loads(hypr("-j", "activeworkspace"))
+    windows = workspace_windows(workspace)
     if workspace["hasfullscreen"]:
-        raise RuntimeError("Exit fullscreen before arranging the grid")
+        exit_fullscreen(windows)
+        # Re-read positions so the grid order reflects the un-fullscreened layout.
+        workspace = json.loads(hypr("-j", "activeworkspace"))
+        windows = workspace_windows(workspace)
     if windows:
         tile(workspace, windows)
-
 
 if __name__ == "__main__":
     try:
