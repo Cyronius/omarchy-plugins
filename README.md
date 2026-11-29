@@ -53,6 +53,38 @@ hl.window_rule({
 
 Run `hyprctl reload` and `hyprctl configerrors` after saving.
 
+## Helpers
+
+### screensaver-mouse-dismiss
+
+Omarchy's screensaver exits on keyboard input or focus loss, but ignores mouse movement. This helper polls `hyprctl cursorpos` and closes the screensaver after about 15 px of pointer travel. It ignores motion during the first second after launch (window/focus jitter) and will not dismiss a locked session.
+
+Install the helper:
+
+```bash
+mkdir -p ~/.local/bin
+ln -s ~/code/omarchy-plugins/screensaver-mouse-dismiss/mouse-dismiss-screensaver ~/.local/bin/mouse-dismiss-screensaver
+```
+
+Add this to `~/.config/hypr/autostart.lua`:
+
+```lua
+o.exec_on_start(os.getenv("HOME") .. "/.local/bin/mouse-dismiss-screensaver")
+```
+
+Run `hyprctl reload` and `hyprctl configerrors` after saving.
+
+The idle lock timeout is set separately in `~/.config/omarchy/shell.json`, in seconds:
+
+```json
+"idle": {
+  "screensaver": 150,
+  "lock": 1500
+}
+```
+
+That makes the lock timeout 25 minutes, 5x the 300-second default. `idle.screensaver` controls the blank screen independently.
+
 ## Install
 
 Each shell plugin lives in its own folder, so install by copying (or symlinking) that folder into the shell's plugin directory:

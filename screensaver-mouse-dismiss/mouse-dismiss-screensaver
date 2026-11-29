@@ -1,0 +1,79 @@
+#!/bin/bash
+# Dismiss the Omarchy screensaver when the mouse is moved.
+# Omarchy's screensaver exits on keyboard input or focus loss; this polls the
+# pointer position and closes it on real movement. Config lives in ~/.config/
+# (never /usr/share/omarchy).
+
+set -u
+
+# Ignore the small pointer jumps caused by opening/focusing the screensaver.
+GRACE_SECONDS=1
+# ~15 px of accumulated travel before treating motion as intentional.
+TRAVEL_THRESHOLD=225
+POLL_INTERVAL=0.2
+
+screensaver_running() {
+  pgrep -f '[o]rg.omarchy.screensaver' >/dev/null 2>&1
+}
+
+read_cursor() {
+  local pos
+  pos=$(hyprctl cursorpos 2>/dev/null) || return 1
+  CUR_X=${pos%%,*}
+  CUR_Y=${pos##*,}
+  CUR_X=$((CUR_X))
+  CUR_Y=$((CUR_Y))
+}
+
+was_running=0
+started=0
+travel=0
+last_x=
+last_y=
+
+while true; do
+  if ! screensaver_running; then
+    was_running=0
+    travel=0
+    last_x=
+    last_y=
+    sleep "$POLL_INTERVAL"
+    continue
+  fi
+
+  read_cursor || { sleep "$POLL_INTERVAL"; continue; }
+
+  if (( ! was_running )); then
+    was_running=1
+    started=$SECONDS
+    travel=0
+    last_x=$CUR_X
+    last_y=$CUR_Y
+    sleep "$POLL_INTERVAL"
+    continue
+  fi
+
+  if (( SECONDS - started >= GRACE_SECONDS )); then
+    dx=$((CUR_X - last_x))
+    dy=$((CUR_Y - last_y))
+    travel=$((travel + dx * dx + dy * dy))
+    last_x=$CUR_X
+    last_y=$CUR_Y
+
+    if (( travel >= TRAVEL_THRESHOLD )); then
+      # A locked session must never be dismissed by pointer movement.
+      if [[ $(omarchy-shell lock isLocked 2>/dev/null) != "true" ]]; then
+        pkill -TERM -f '[o]rg.omarchy.screensaver' 2>/dev/null || true
+      fi
+      travel=0
+      last_x=$CUR_X
+      last_y=$CUR_Y
+      was_running=0
+    fi
+  else
+    last_x=$CUR_X
+    last_y=$CUR_Y
+  fi
+
+  sleep "$POLL_INTERVAL"
+done
