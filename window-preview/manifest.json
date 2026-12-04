@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "cyrus.window-preview",
+  "name": "Window preview",
+  "version": "1.0.0",
+  "author": "cyrus",
+  "description": "Live grid preview of the focused workspace's windows",
+  "kinds": [
+    "overlay"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "overlay": "WindowPreview.qml"
+  }
+}

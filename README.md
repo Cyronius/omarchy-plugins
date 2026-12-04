@@ -51,6 +51,62 @@ hl.window_rule({
 })
 ```
 
+### window-preview (`cyrus.window-preview`)
+
+A live grid of the focused workspace's windows, drawn as an overlay inside the
+Omarchy shell (Quickshell). Each tile is a real, moving `ScreencopyView` of the
+window, with the window's title underneath. A workspace switcher sits above
+the grid: click a number to switch workspace without
+closing the overlay.
+
+The heading above the grid is also the workspace rename field. Click it to turn
+it into an input with a "window title" checkbox: type a name and press Enter (or
+click away) to save it; an empty name falls back to showing the current
+window's title. Names are shared with the workspace-title bar widget through
+`~/.local/state/omarchy/workspace-titles.json`; the checkbox is stored in
+`~/.local/state/omarchy/window-preview.json`.
+
+The overlay is sticky: clicking the backdrop or pressing Escape does not close
+it. Only the Super tap (or `omarchy-shell shell toggle cyrus.window-preview`)
+closes it.
+
+The overlay never takes the keyboard, except while the rename field is in use.
+Rest the pointer on a tile and that window is focused, so whatever you type
+goes to it without leaving the preview. Pointer warps (`cursor:no_warps`) are
+switched off while the overlay is open, because Hyprland would otherwise move
+the pointer onto the real window, under a different tile; the previous value
+is put back when it closes. With `misc:on_focus_under_fullscreen = 1`, pointing
+at a window while another is maximized hands the maximized state to it.
+
+The overlay is opaque: it draws a blurred, still copy of the current wallpaper,
+dimmed and washed with a touch of white, so it needs no Hyprland blur settings.
+(Blurring the live desktop flickered, because focusing a window from the grid
+resizes the windows behind it.) Tiles are keyed by window address, so a tile's
+live capture survives focus changes instead of being rebuilt.
+Click a tile to focus that window and set it to full width, like
+**Super+Alt+F**; the overlay then closes. Keys pressed in the overlay go to the
+focused window, so arrows, number keys and Enter do nothing to the overlay.
+
+A single tap of Super toggles it. Hyprland release binds cannot do this
+reliably: a release bind on `Super_L` is only shadowed when another *bind*
+fires, so Super plus a key that an application handles still fired it. The tap
+is instead detected in the Hyprland Lua config from raw key events
+(`hl.on("input.keyboard.key", ...)`) by `window-preview/hypr/super-tap.lua`:
+copy it to `~/.config/hypr/super-tap.lua` and add `require("hypr.super-tap")`
+to `~/.config/hypr/bindings.lua`. It counts a tap
+only when Super goes down and up within 400 ms with no other key pressed, the
+pointer still, and no change of workspace or focused window in between. Nothing
+is consumed, so Super chords behave as before.
+
+```bash
+cp -r ~/code/omarchy-plugins/window-preview ~/.config/omarchy/plugins/cyrus.window-preview
+omarchy plugin enable cyrus.window-preview
+omarchy restart shell
+```
+
+`omarchy-shell shell toggle cyrus.window-preview` also works on its own, which
+is handy for trying the overlay without the tap binding.
+
 Run `hyprctl reload` and `hyprctl configerrors` after saving.
 
 ## Helpers
