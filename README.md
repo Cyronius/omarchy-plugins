@@ -57,7 +57,9 @@ A live grid of the focused workspace's windows, drawn as an overlay inside the
 Omarchy shell (Quickshell). Each tile is a real, moving `ScreencopyView` of the
 window, with the window's title underneath. A workspace switcher sits above
 the grid: click a number to switch workspace without
-closing the overlay.
+closing the overlay. Each number carries one dot per window on that workspace
+(five dots means five or more). Drag a tile onto a number to move that window
+there; the overlay stays where it is.
 
 The heading above the grid is also the workspace rename field. Click it to turn
 it into an input with a "window title" checkbox: type a name and press Enter (or
@@ -83,6 +85,19 @@ dimmed and washed with a touch of white, so it needs no Hyprland blur settings.
 (Blurring the live desktop flickered, because focusing a window from the grid
 resizes the windows behind it.) Tiles are keyed by window address, so a tile's
 live capture survives focus changes instead of being rebuilt.
+Tiles are ordered by when each window was opened (Hyprland's `stableId`), oldest
+first, so a window keeps its place for as long as it lives and a new one goes
+last. The round × on a tile's top right corner closes that window, like
+**Super+W**; so does a middle-click anywhere on the tile. After a close from the
+grid the other tiles keep their slots and sizes, leaving a gap, until the
+pointer has been off the tiles for 400 ms, so a second click cannot land on a
+tile that slid under the pointer.
+
+The first nine tiles carry a number on their top left corner. While the overlay
+is open on the focused monitor, **Super+1** to **Super+9** act as a click on that
+tile instead of switching workspace; with it closed they switch workspace as
+usual. `super-tap.lua` rebinds those nine keys to do this, and tells the two
+cases apart by looking for the overlay's layer (`cyrus-window-preview`).
 Click a tile to focus that window and set it to full width, like
 **Super+Alt+F**; the overlay then closes. Keys pressed in the overlay go to the
 focused window, so arrows, number keys and Enter do nothing to the overlay.

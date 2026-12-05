@@ -57,3 +57,29 @@ local function interrupt()
 end
 subs[#subs + 1] = hl.on("workspace.active", interrupt)
 subs[#subs + 1] = hl.on("window.active", interrupt)
+
+local function preview_open()
+  local monitor = hl.get_active_monitor()
+  for _, layer in ipairs(hl.get_layers() or {}) do
+    if layer.namespace == "cyrus-window-preview" and layer.mapped
+      and monitor and layer.monitor and layer.monitor.name == monitor.name then
+      return true
+    end
+  end
+  return false
+end
+
+-- With the preview open on the focused monitor, Super+1-9 picks its numbered window instead.
+for slot = 1, 9 do
+  local workspace = o.workspaces.focus(slot)
+  local function pick()
+    if preview_open() then
+      hl.exec_cmd("omarchy-shell shell call cyrus.window-preview jump " .. slot)
+    else
+      workspace()
+    end
+  end
+  -- Lets the keybindings menu replay the bind as the plain workspace switch.
+  o.bind_expressions[pick] = o.bind_expressions[workspace]
+  o.rebind("SUPER + code:" .. (slot + 9), "Switch to workspace " .. slot .. ", or window " .. slot .. " in the preview", pick)
+end

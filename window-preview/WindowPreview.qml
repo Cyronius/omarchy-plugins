@@ -33,10 +33,19 @@ Item {
   property bool showWindowTitle: false
   readonly property int maxNameLength: 80
 
-  // Tile order frozen at open, so focusing a tile does not reshuffle the grid.
-  property var windowOrder: []
-
   property bool editingName: false
+
+  // After a close from the grid, tiles keep their slots until the pointer leaves it.
+  property bool holding: false
+  property var heldOrder: []
+  property string hoverAddress: ""
+
+  // A tile being dragged onto a workspace number, in overlay coordinates.
+  property string dragAddress: ""
+  property string dragTitle: ""
+  property real dragX: 0
+  property real dragY: 0
+  property int dropTarget: -1
 
   // Workspace being renamed, so switching mid-edit still saves to the right one.
   property int renameId: -1
@@ -71,8 +80,15 @@ Item {
   }
 
   // The focused window on this workspace, or the one focused there last.
-  readonly property string windowTitle: root.windows.length > 0
-    ? String(root.windows[0].title) : ""
+  readonly property string windowTitle: {
+    var best = null
+    for (var i = 0; i < root.windows.length; i++) {
+      var item = root.windows[i]
+      if (item.address === root.activeAddress) return String(item.title)
+      if (!best || item.focusRank < best.focusRank) best = item
+    }
+    return best ? String(best.title) : ""
+  }
 
   readonly property string workspaceTitle: {
     var name = root.workspaceName
@@ -85,7 +101,32 @@ Item {
   }
 
   readonly property var windows: root.workspaceWindows()
-  readonly property int count: root.windows.length
+
+  // Address -> place in the static order; the tile's number badge is this plus one.
+  readonly property var ranks: {
+    var out = {}
+    for (var i = 0; i < root.windows.length; i++) out[root.windows[i].address] = i
+    return out
+  }
+
+  // What the grid draws: the windows, plus empty slots for closed ones while holding.
+  readonly property var tiles: {
+    if (!root.holding) return root.windows
+    var out = []
+    var placed = {}
+    for (var i = 0; i < root.heldOrder.length; i++) {
+      var address = root.heldOrder[i]
+      var rank = root.ranks[address]
+      out.push(rank === undefined ? { address: address, title: "", icon: "", toplevel: null }
+        : root.windows[rank])
+      placed[address] = true
+    }
+    for (var j = 0; j < root.windows.length; j++) {
+      if (!placed[root.windows[j].address]) out.push(root.windows[j])
+    }
+    return out
+  }
+  readonly property int count: root.tiles.length
   readonly property real gap: Style.space(18)
   readonly property real captionHeight: Style.space(30)
   readonly property var plan: root.gridPlan(root.count, stage.width, stage.height, root.gap,
@@ -93,8 +134,7 @@ Item {
 
   onWorkspaceIdChanged: {
     root.editingName = false
-    if (!root.opened) return
-    root.refreshWindowOrder()
+    root.releaseHold()
   }
 
   function blockOf(id) {
@@ -228,35 +268,25 @@ Item {
 
       var appId = String(ipc["class"] || "")
       var title = String(ipc.title || toplevel.title || appId || "")
-      var order = Number(ipc.focusHistoryID)
+      var focusRank = Number(ipc.focusHistoryID)
+      var born = parseInt(String(ipc.stableId || ""), 16)
       out.push({
         address: address,
         appId: appId,
         title: title ? title : "Window",
-        order: isFinite(order) ? order : 1e6,
+        focusRank: isFinite(focusRank) ? focusRank : 1e6,
+        born: isFinite(born) ? born : Number.MAX_SAFE_INTEGER,
         toplevel: toplevel,
         icon: root.windowIcon(appId)
       })
     }
 
+    // Hyprland numbers windows as they open, so this order never changes while a window lives.
     out.sort(function(left, right) {
-      // Focusing a window rewrites focusHistoryID; keep the order captured at open.
-      var order = root.windowOrder
-      var rankLeft = order ? order.indexOf(left.address) : -1
-      var rankRight = order ? order.indexOf(right.address) : -1
-      if (rankLeft === -1) rankLeft = order ? order.length : 1e6
-      if (rankRight === -1) rankRight = order ? order.length : 1e6
-      if (rankLeft !== rankRight) return rankLeft - rankRight
-      return left.order - right.order
+      if (left.born !== right.born) return left.born - right.born
+      return left.address < right.address ? -1 : left.address > right.address ? 1 : 0
     })
     return out
-  }
-
-  function refreshWindowOrder() {
-    var list = root.workspaceWindows()
-    var addresses = []
-    for (var i = 0; i < list.length; i++) addresses.push(list[i].address)
-    root.windowOrder = addresses
   }
 
   // Pick the column count that gives the largest 16:9 tile with a caption.
@@ -291,14 +321,14 @@ Item {
     Hyprland.refreshToplevels()
     if (!root.opened) warpGuard.running = true
     root.opened = true
-    root.windowOrder = []
-    root.refreshWindowOrder()
   }
 
   function close() {
     if (root.opened) root.restoreWarps()
     root.opened = false
     hoverFocus.stop()
+    root.releaseHold()
+    root.dragCancel()
   }
 
   // Focus warps the pointer onto another tile, which would focus that window and loop.
@@ -358,7 +388,8 @@ Item {
 
   function focusWindow(address) {
     var target = root.safeAddress(address)
-    if (!target || !root.opened) return
+    // Hyprland puts an error on screen when asked to act on a window that has gone.
+    if (!target || !root.opened || root.ranks[target] === undefined) return
     var active = Hyprland.activeToplevel
     if (active && root.safeAddress(active.address) === target) return
     Hyprland.dispatch('hl.dsp.focus({ window = "address:' + target + '" })')
@@ -367,7 +398,7 @@ Item {
   // Focus, set full width like Super+Alt+F, and close.
   function activateWindow(address) {
     var target = root.safeAddress(address)
-    if (!target) return
+    if (!target || root.ranks[target] === undefined) return
 
     if (renameField && renameField.activeFocus) renameField.focus = false
 
@@ -375,6 +406,88 @@ Item {
     Hyprland.dispatch('hl.dsp.window.fullscreen({ window = "address:' + target
       + '", mode = "maximized", action = "set" })')
     root.dismiss()
+  }
+
+  // Asks the app to close, like Super+W, so it can still prompt about unsaved work.
+  function closeWindow(address) {
+    var target = root.safeAddress(address)
+    if (!target || root.ranks[target] === undefined) return
+    if (!root.holding) {
+      root.heldOrder = root.tiles.map(function(tile) { return tile.address })
+      root.holding = true
+    }
+    if (!root.hoverAddress) holdRelease.restart()
+    Hyprland.dispatch('hl.dsp.window.close({ window = "address:' + target + '" })')
+  }
+
+  function releaseHold() {
+    holdRelease.stop()
+    root.holding = false
+    root.heldOrder = []
+  }
+
+  // The delay lets the pointer cross the gap between two tiles without a reflow.
+  Timer {
+    id: holdRelease
+    interval: 400
+    repeat: false
+    onTriggered: root.releaseHold()
+  }
+
+  function cardHover(address, inside) {
+    if (inside) {
+      root.hoverAddress = address
+      holdRelease.stop()
+    } else if (root.hoverAddress === address) {
+      root.hoverAddress = ""
+      if (root.holding) holdRelease.restart()
+    }
+  }
+
+  // Super+1-9 while the overlay is open; the reply tells the key binding whether it landed.
+  function jump(number) {
+    if (!root.opened) return "closed"
+    var item = root.windows[Number(number) - 1]
+    if (!item) return "none"
+    root.activateWindow(item.address)
+    return "ok"
+  }
+
+  // Workspace number under a point of the overlay, or -1; taller than the pills so it is easy to hit.
+  function pillAt(x, y) {
+    var point = switcher.mapFromItem(backdrop, x, y)
+    var reach = Style.space(16)
+    if (point.y < -reach || point.y > switcher.height + reach) return -1
+    var pill = switcher.childAt(point.x, switcher.height / 2)
+    if (!pill || !(pill.modelData > 0) || pill.modelData === root.workspaceId) return -1
+    return pill.modelData
+  }
+
+  function dragMove(address, title, x, y) {
+    root.dragAddress = address
+    root.dragTitle = title
+    root.dragX = x
+    root.dragY = y
+    root.dropTarget = root.pillAt(x, y)
+    hoverFocus.stop()
+  }
+
+  function dragEnd() {
+    var target = root.safeAddress(root.dragAddress)
+    var workspace = root.dropTarget
+    root.dragCancel()
+    if (target && workspace > 0 && root.ranks[target] !== undefined) root.moveWindow(target, workspace)
+  }
+
+  function dragCancel() {
+    root.dragAddress = ""
+    root.dropTarget = -1
+  }
+
+  // The window goes; the overlay stays on this workspace.
+  function moveWindow(address, workspace) {
+    Hyprland.dispatch('hl.dsp.window.move({ workspace = "' + Number(workspace)
+      + '", follow = false, window = "address:' + address + '" })')
   }
 
   // Debug: omarchy-shell shell call cyrus.window-preview describe x
@@ -394,7 +507,8 @@ Item {
       stage: [stage.width, stage.height],
       switcher: [switcher.width, switcher.height, switcher.y],
       heading: [heading.width, heading.height, heading.y],
-      footer: [footer.width, footer.height, footer.y],
+      holding: root.holding,
+      tiles: root.tiles.map(function(tile) { return tile.address }),
       plan: root.plan,
       colors: [Color.background, Color.menu.background, Color.menu.text, Color.accent].map(String),
       activeAddress: root.activeAddress,
@@ -483,6 +597,7 @@ Item {
 
     // Clicking the backdrop commits a rename; only the Super tap closes the overlay.
     MouseArea {
+      id: backdrop
       anchors.fill: parent
       onClicked: if (renameField && renameField.activeFocus) renameField.focus = false
     }
@@ -508,16 +623,18 @@ Item {
           readonly property bool shown: pill.modelData === root.workspaceId
           readonly property int slot: root.slotOf(pill.modelData)
           readonly property bool hovered: pillArea.containsMouse
+          readonly property bool dropHere: root.dropTarget === pill.modelData
+          readonly property int windowCount: pill.workspace !== null
+            ? pill.workspace.toplevels.values.length : 0
 
           width: Style.space(30)
           height: Style.space(30)
           radius: Math.max(2, Style.cornerRadius)
           color: pill.shown ? Color.menu.text : Util.alpha(Color.menu.background, 0.88)
-          border.width: 1
-          border.color: pill.shown || pill.hovered
-            ? Color.menu.text
-            : Util.alpha(Color.menu.text, 0.22)
-          opacity: pill.shown || pill.occupied ? 1 : 0.55
+          border.width: pill.dropHere ? 2 : 1
+          border.color: pill.dropHere ? Color.accent
+            : pill.shown || pill.hovered ? Color.menu.text : Util.alpha(Color.menu.text, 0.22)
+          opacity: pill.shown || pill.occupied || pill.dropHere ? 1 : 0.55
 
           Behavior on opacity {
             NumberAnimation { duration: 120 }
@@ -525,11 +642,31 @@ Item {
 
           Text {
             anchors.centerIn: parent
+            anchors.verticalCenterOffset: pill.windowCount > 0 ? -Style.space(3) : 0
             text: pill.slot === root.slots ? "0" : String(pill.slot)
             color: pill.shown ? Color.menu.background : Color.menu.text
             font.family: Style.font.menuFamily
             font.pixelSize: Style.font.body
             textFormat: Text.PlainText
+          }
+
+          // One dot per window; five dots means five or more.
+          Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Style.space(4)
+            spacing: Style.space(2)
+
+            Repeater {
+              model: Math.min(pill.windowCount, 5)
+
+              Rectangle {
+                width: Style.space(3)
+                height: width
+                radius: width / 2
+                color: pill.shown ? Color.menu.background : Color.menu.text
+              }
+            }
           }
 
           MouseArea {
@@ -684,8 +821,8 @@ Item {
       id: stage
       anchors.top: heading.bottom
       anchors.topMargin: Style.space(14)
-      anchors.bottom: footer.top
-      anchors.bottomMargin: Style.space(10)
+      anchors.bottom: parent.bottom
+      anchors.bottomMargin: Style.space(28)
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.leftMargin: Style.space(48)
@@ -700,7 +837,7 @@ Item {
         // Keyed by address: rebuilding a tile restarts its capture, which flashed on every focus change.
         Repeater {
           model: ScriptModel {
-            values: root.windows
+            values: root.tiles
             objectProp: "address"
           }
 
@@ -709,11 +846,29 @@ Item {
             required property int index
             required property var modelData
 
+            // A reused tile keeps its first modelData, so the live state is looked up by address.
+            readonly property string address: card.modelData.address
+            readonly property int rank: root.ranks[card.address] === undefined
+              ? -1 : root.ranks[card.address]
+            // An empty slot left by a closed window while the layout is held.
+            readonly property bool ghost: card.rank < 0
+            readonly property var toplevel: card.ghost ? null : card.modelData.toplevel
+            readonly property bool hovered: tileArea.containsMouse || closeArea.containsMouse
+            readonly property bool dragging: root.dragAddress === card.address
+
             // Outlined when it is the window your keys go to.
-            readonly property bool selected: root.activeAddress === card.modelData.address
+            readonly property bool selected: root.activeAddress === card.address
 
             width: root.plan.width
             height: root.plan.height
+            opacity: card.ghost ? 0 : card.dragging ? 0.45 : 1
+
+            onHoveredChanged: root.cardHover(card.address, card.hovered)
+            Component.onDestruction: root.cardHover(card.address, false)
+
+            Behavior on opacity {
+              NumberAnimation { duration: Style.duration(120) }
+            }
 
             // Capture only while shown: a mounted ScreencopyView keeps recording.
             Rectangle {
@@ -730,12 +885,12 @@ Item {
                 id: live
                 anchors.fill: parent
                 anchors.margins: 1
-                active: root.opened && !!card.modelData.toplevel.wayland
+                active: root.opened && !!card.toplevel && !!card.toplevel.wayland
 
                 sourceComponent: ScreencopyView {
                   id: preview
                   anchors.centerIn: parent
-                  captureSource: card.modelData.toplevel.wayland
+                  captureSource: card.toplevel ? card.toplevel.wayland : null
                   live: true
                   paintCursor: false
 
@@ -778,6 +933,7 @@ Item {
 
             Rectangle {
               id: caption
+              readonly property string title: (card.toplevel && card.toplevel.title) || card.modelData.title
               anchors.top: frame.bottom
               anchors.left: parent.left
               anchors.right: parent.right
@@ -791,7 +947,7 @@ Item {
                 anchors.leftMargin: Style.space(10)
                 anchors.rightMargin: Style.space(10)
                 // Live from the toplevel: a reused tile may hold an older modelData.
-                text: card.modelData.toplevel.title || card.modelData.title
+                text: caption.title
                 color: card.selected ? Color.accent : Color.menu.text
                 font.family: Style.font.menuFamily
                 font.pixelSize: Style.font.body
@@ -801,14 +957,109 @@ Item {
               }
             }
 
+            // The number Super+1-9 jumps to.
+            Rectangle {
+              visible: card.rank >= 0 && card.rank < 9
+              anchors.top: parent.top
+              anchors.left: parent.left
+              anchors.topMargin: -width / 3
+              anchors.leftMargin: -width / 3
+              width: Style.space(22)
+              height: width
+              radius: width / 2
+              color: card.selected ? Color.accent : Color.menu.background
+              border.width: 1
+              border.color: card.selected ? Color.accent : Util.alpha(Color.menu.text, 0.4)
+
+              Text {
+                anchors.centerIn: parent
+                text: String(card.rank + 1)
+                color: card.selected ? Color.menu.background : Color.menu.text
+                font.family: Style.font.menuFamily
+                font.pixelSize: Style.font.caption
+                textFormat: Text.PlainText
+              }
+            }
+
+            // Stays enabled on an empty slot: its hover is what keeps the layout held.
             MouseArea {
+              id: tileArea
               anchors.fill: parent
               hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              // Motion, not entry: a tile created under a still pointer would otherwise focus itself.
-              onPositionChanged: root.hoverWindow(card.modelData.address)
-              onExited: if (hoverFocus.target === card.modelData.address) hoverFocus.stop()
-              onClicked: root.activateWindow(card.modelData.address)
+              acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+              cursorShape: card.ghost ? Qt.ArrowCursor : Qt.PointingHandCursor
+
+              property real pressX: 0
+              property real pressY: 0
+              property bool dragged: false
+
+              onPressed: function(mouse) {
+                tileArea.pressX = mouse.x
+                tileArea.pressY = mouse.y
+                tileArea.dragged = false
+              }
+              onPositionChanged: function(mouse) {
+                if (card.ghost) return
+                // Motion, not entry: a tile created under a still pointer would otherwise focus itself.
+                if (!tileArea.pressed) {
+                  root.hoverWindow(card.address)
+                  return
+                }
+                if (!(tileArea.pressedButtons & Qt.LeftButton)) return
+                var travel = Math.abs(mouse.x - tileArea.pressX) + Math.abs(mouse.y - tileArea.pressY)
+                if (!tileArea.dragged && travel < Style.space(12)) return
+                tileArea.dragged = true
+                var point = tileArea.mapToItem(backdrop, mouse.x, mouse.y)
+                root.dragMove(card.address, caption.title, point.x, point.y)
+              }
+              onReleased: if (tileArea.dragged) root.dragEnd()
+              onCanceled: root.dragCancel()
+              onExited: if (hoverFocus.target === card.address) hoverFocus.stop()
+              onClicked: function(mouse) {
+                if (card.ghost || tileArea.dragged) return
+                if (mouse.button === Qt.MiddleButton) root.closeWindow(card.address)
+                else root.activateWindow(card.address)
+              }
+            }
+
+            // Declared after the tile's mouse area so it gets the click first.
+            Rectangle {
+              id: closeButton
+              anchors.top: parent.top
+              anchors.right: parent.right
+              anchors.topMargin: -width / 3
+              anchors.rightMargin: -width / 3
+              width: Style.space(22)
+              height: width
+              radius: width / 2
+              color: closeArea.containsMouse ? Color.urgent : Color.menu.background
+              border.width: 1
+              border.color: closeArea.containsMouse ? Color.urgent : Util.alpha(Color.menu.text, 0.4)
+
+              Repeater {
+                model: [45, -45]
+
+                Rectangle {
+                  required property int modelData
+                  anchors.centerIn: parent
+                  width: closeButton.width * 0.46
+                  height: Math.max(1.5, closeButton.width * 0.08)
+                  radius: height / 2
+                  rotation: modelData
+                  antialiasing: true
+                  color: closeArea.containsMouse ? Color.menu.background : Color.menu.text
+                }
+              }
+
+              MouseArea {
+                id: closeArea
+                // Larger than the circle, so a near miss does not maximize the window instead.
+                anchors.fill: parent
+                anchors.margins: -Style.space(5)
+                hoverEnabled: true
+                cursorShape: card.ghost ? Qt.ArrowCursor : Qt.PointingHandCursor
+                onClicked: if (!card.ghost) root.closeWindow(card.address)
+              }
             }
           }
         }
@@ -825,26 +1076,32 @@ Item {
       }
     }
 
+    // Follows the pointer while a tile is dragged onto a workspace number.
     Rectangle {
-      id: footer
-      anchors.bottom: parent.bottom
-      anchors.bottomMargin: Style.space(22)
-      anchors.horizontalCenter: parent.horizontalCenter
-      width: hintText.implicitWidth + Style.space(28)
-      height: Style.space(28)
-      radius: height / 2
-      color: Util.alpha(Color.menu.background, 0.78)
+      visible: root.dragAddress !== ""
+      x: root.dragX + Style.space(14)
+      y: root.dragY + Style.space(14)
+      width: Math.min(Style.space(320), chipText.implicitWidth + Style.space(24))
+      height: Style.space(30)
+      radius: Math.max(2, Style.cornerRadius)
+      color: Color.menu.background
       border.width: 1
-      border.color: Util.alpha(Color.menu.text, 0.16)
+      border.color: root.dropTarget > 0 ? Color.accent : Util.alpha(Color.menu.text, 0.4)
 
       Text {
-        id: hintText
-        anchors.centerIn: parent
-        text: "point at a window to type into it · click to maximize · click the name to rename · tap super to close"
-        color: Util.alpha(Color.menu.text, 0.82)
+        id: chipText
+        anchors.fill: parent
+        anchors.leftMargin: Style.space(12)
+        anchors.rightMargin: Style.space(12)
+        text: root.dropTarget > 0
+          ? "Move to workspace " + root.slotOf(root.dropTarget) % root.slots
+          : root.dragTitle
+        color: root.dropTarget > 0 ? Color.accent : Color.menu.text
         font.family: Style.font.menuFamily
-        font.pixelSize: Style.font.caption
+        font.pixelSize: Style.font.body
         textFormat: Text.PlainText
+        elide: Text.ElideRight
+        verticalAlignment: Text.AlignVCenter
       }
     }
   }
