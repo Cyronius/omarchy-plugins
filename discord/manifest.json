@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "cyrus.discord",
+  "name": "Discord launcher",
+  "version": "1.0.0",
+  "author": "cyrus",
+  "description": "Bar icon that launches or focuses the Discord web app",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Discord.qml"
+  },
+  "barWidget": {
+    "displayName": "Discord",
+    "description": "Click to focus or launch Discord",
+    "category": "Applications",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

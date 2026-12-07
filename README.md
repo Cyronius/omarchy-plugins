@@ -124,6 +124,49 @@ is handy for trying the overlay without the tap binding.
 
 Run `hyprctl reload` and `hyprctl configerrors` after saving.
 
+### notifications (`cyrus.notifications`)
+
+A clone of Omarchy's `omarchy.notifications` service with short-lived toasts. Every notification — including **Critical** ones, which upstream leaves on screen forever — clears itself after five seconds. Cards restored from `~/.local/state/omarchy/notifications/live.json` after a shell restart get the same five-second grace. Change the five constants in `notifications/Service.qml` (`lowDuration`, `normalDuration`, `criticalDuration`, `maxDuration`) and `RESTORE_GRACE` in `notifications/Store.js` to tune it.
+
+```bash
+ln -s ~/code/omarchy-plugins/notifications ~/.config/omarchy/plugins/cyrus.notifications
+omarchy restart shell
+```
+
+Cloning disables the built-in `omarchy.notifications` in `~/.config/omarchy/shell.json`. Keep `manifest.json`'s `omarchy.clonedFrom` value so Do Not Disturb and `omarchy-shell notifications …` keep routing to the clone.
+
+### tray (`cyrus.tray`)
+
+A clone of `omarchy.tray` that fills the bar with as many tray icons as fit instead of hiding them behind the chevron. The chevron only appears when there is overflow (or when a widget lives in the tray section). Settings go in this widget's `shell.json` entry:
+
+| Key            | Default | Meaning                                                        |
+|----------------|---------|----------------------------------------------------------------|
+| `reservedWidth`| `900`   | Bar space left for everything except the tray, in pixels        |
+| `maxVisible`   | `0`     | Explicit icon limit; `0` derives it from the screen width       |
+
+```json
+{ "id": "cyrus.tray", "reservedWidth": 900 }
+```
+
+Pinned icons (set from the manage popup) always show first. With no chevron, open the pin/hide popup with **Ctrl+right-click** on an inline icon; a plain right-click still opens the app's own menu.
+
+```bash
+ln -s ~/code/omarchy-plugins/tray ~/.config/omarchy/plugins/cyrus.tray
+omarchy restart shell
+```
+
+Keep `manifest.json`'s `omarchy.clonedFrom: "omarchy.tray"` so the bar still recognises it as the system tray.
+
+### discord (`cyrus.discord`)
+
+A permanent bar icon for Discord. Discord here is a Chromium web app (`omarchy-launch-webapp https://discord.com/channels/@me`), and web apps never register a `StatusNotifierItem`, so there is no tray icon to pin. Clicking this icon focuses the existing Discord window or launches the web app. The icon defaults to `omarchy-discord`; override it with an `icon` setting in the widget's `shell.json` entry.
+
+```bash
+ln -s ~/code/omarchy-plugins/discord ~/.config/omarchy/plugins/cyrus.discord
+omarchy plugin enable cyrus.discord --section right
+omarchy restart shell
+```
+
 ## Helpers
 
 ### screensaver-mouse-dismiss
