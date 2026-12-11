@@ -315,12 +315,28 @@ Item {
     }
   }
 
+  // Unpinned, the compositor puts the overlay on the focused monitor.
   function open(payloadJson) {
+    panel.screen = null
+    root.showOverlay()
+  }
+
+  function showOverlay() {
     Hyprland.refreshMonitors()
     Hyprland.refreshWorkspaces()
     Hyprland.refreshToplevels()
     if (!root.opened) warpGuard.running = true
     root.opened = true
+  }
+
+  // Opens on, or moves to, the named monitor; the Super tap names the focused one.
+  function reopen(monitorName) {
+    var screens = Quickshell.screens
+    for (var i = 0; i < screens.length; i++) {
+      if (screens[i].name === monitorName) panel.screen = screens[i]
+    }
+    if (root.opened) panel.remap()
+    else root.showOverlay()
   }
 
   function close() {
@@ -518,8 +534,25 @@ Item {
     })
   }
 
+  // Hovering a tile under a maximized window moves the maximize to it, resizing both.
+  property int captureEpoch: 0
+  readonly property var resizeEvents: ["fullscreen", "openwindow", "closewindow", "movewindowv2", "changefloatingmode"]
+
+  Timer {
+    id: resizeSettle
+    interval: 200
+    onTriggered: root.captureEpoch++
+  }
+
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (root.opened && root.resizeEvents.indexOf(event.name) !== -1) resizeSettle.restart()
+    }
+  }
+
   FileView {
-    path: root.stateDir + "/monitor-workspaces"
+    path: root.stateDir + "/monitors/workspaces"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
@@ -864,6 +897,25 @@ Item {
             opacity: card.ghost ? 0 : card.dragging ? 0.45 : 1
 
             onHoveredChanged: root.cardHover(card.address, card.hovered)
+
+            // A capture goes dark when Hyprland ends it or the window is resized, so start a fresh
+            // one and show the last frame until it delivers.
+            property bool recapturing: false
+            property bool frozen: false
+            readonly property bool capturable: !!card.toplevel && !!card.toplevel.wayland
+            readonly property int epoch: root.captureEpoch
+            onEpochChanged: card.startRecapture()
+            function startRecapture() {
+              card.frozen = true
+              card.recapturing = true
+              recapture.restart()
+            }
+            Timer {
+              id: recapture
+              interval: 150
+              onTriggered: card.recapturing = false
+            }
+
             Component.onDestruction: root.cardHover(card.address, false)
 
             Behavior on opacity {
@@ -881,36 +933,55 @@ Item {
               color: Util.alpha(Color.menu.background, 0.92)
               clip: true
 
-              Loader {
-                id: live
+              Item {
+                id: holder
                 anchors.fill: parent
                 anchors.margins: 1
-                active: root.opened && !!card.toplevel && !!card.toplevel.wayland
+                clip: true
 
-                sourceComponent: ScreencopyView {
-                  id: preview
-                  anchors.centerIn: parent
-                  captureSource: card.toplevel ? card.toplevel.wayland : null
-                  live: true
-                  paintCursor: false
+                Loader {
+                  id: live
+                  anchors.fill: parent
+                  active: root.opened && !card.recapturing && card.capturable
 
-                  readonly property real cover: Math.max(
-                    parent.width / Math.max(1, preview.sourceSize.width),
-                    parent.height / Math.max(1, preview.sourceSize.height))
+                  sourceComponent: ScreencopyView {
+                    id: preview
+                    anchors.centerIn: parent
+                    captureSource: card.toplevel ? card.toplevel.wayland : null
+                    live: true
+                    paintCursor: false
+                    onHasContentChanged: {
+                      if (hasContent) card.frozen = false
+                      else if (root.opened) card.startRecapture()
+                    }
 
-                  width: preview.sourceSize.width > 0 && preview.sourceSize.height > 0
-                    ? preview.sourceSize.width * preview.cover
-                    : parent.width
-                  height: preview.sourceSize.width > 0 && preview.sourceSize.height > 0
-                    ? preview.sourceSize.height * preview.cover
-                    : parent.height
+                    readonly property real cover: Math.max(
+                      parent.width / Math.max(1, preview.sourceSize.width),
+                      parent.height / Math.max(1, preview.sourceSize.height))
+
+                    width: preview.sourceSize.width > 0 && preview.sourceSize.height > 0
+                      ? preview.sourceSize.width * preview.cover
+                      : parent.width
+                    height: preview.sourceSize.width > 0 && preview.sourceSize.height > 0
+                      ? preview.sourceSize.height * preview.cover
+                      : parent.height
+                  }
                 }
+              }
+
+              // Draws the capture; stops updating while frozen so the last frame stays up.
+              ShaderEffectSource {
+                anchors.fill: holder
+                sourceItem: holder
+                hideSource: true
+                live: !card.frozen
+                visible: card.capturable
               }
 
               // XWayland windows cannot be captured; show their icon.
               Image {
                 anchors.centerIn: parent
-                visible: !live.active
+                visible: !card.capturable
                 source: card.modelData.icon
                 width: Style.space(56)
                 height: Style.space(56)

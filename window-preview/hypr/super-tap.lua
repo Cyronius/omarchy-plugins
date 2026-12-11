@@ -26,6 +26,33 @@ local function moved()
   return math.abs(x - start_x) > SLOP_PX or math.abs(y - start_y) > SLOP_PX
 end
 
+-- Where the preview is showing: "here" (focused monitor), "elsewhere", or nil.
+local function preview_state()
+  local monitor = hl.get_active_monitor()
+  local state = nil
+  for _, layer in ipairs(hl.get_layers() or {}) do
+    if layer.namespace == "cyrus-window-preview" and layer.mapped then
+      if monitor and layer.monitor and layer.monitor.name == monitor.name then return "here" end
+      state = "elsewhere"
+    end
+  end
+  return state
+end
+
+local function preview_open()
+  return preview_state() == "here"
+end
+
+-- Close it here, or open it here, moving it over if it is showing on another monitor.
+local function toggle()
+  local monitor = hl.get_active_monitor()
+  if preview_state() == "here" or not monitor then
+    hl.exec_cmd("omarchy-shell shell toggle cyrus.window-preview")
+  else
+    hl.exec_cmd("omarchy-shell shell call cyrus.window-preview reopen " .. monitor.name)
+  end
+end
+
 subs[#subs + 1] = hl.on("input.keyboard.key", function(code, time_ms, state)
   if SUPER[code] then
     if state == 1 then
@@ -44,7 +71,7 @@ subs[#subs + 1] = hl.on("input.keyboard.key", function(code, time_ms, state)
       down[code] = nil
       held = math.max(0, held - 1)
       if held == 0 and not dirty and time_ms - pressed_at <= TAP_MS and not moved() then
-        hl.exec_cmd("omarchy-shell shell toggle cyrus.window-preview")
+        toggle()
       end
     end
   elseif state == 1 and held > 0 then
@@ -57,17 +84,6 @@ local function interrupt()
 end
 subs[#subs + 1] = hl.on("workspace.active", interrupt)
 subs[#subs + 1] = hl.on("window.active", interrupt)
-
-local function preview_open()
-  local monitor = hl.get_active_monitor()
-  for _, layer in ipairs(hl.get_layers() or {}) do
-    if layer.namespace == "cyrus-window-preview" and layer.mapped
-      and monitor and layer.monitor and layer.monitor.name == monitor.name then
-      return true
-    end
-  end
-  return false
-end
 
 -- With the preview open on the focused monitor, Super+1-9 picks its numbered window instead.
 for slot = 1, 9 do
